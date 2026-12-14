@@ -6,6 +6,10 @@ on:
       - Upstream Sync
     types:
       - completed
+  schedule:
+    # Fallback if GitHub delays Upstream Sync. These are 18:17, 20:17 and
+    # 22:17 Asia/Shanghai. The completion check below makes retries idempotent.
+    - cron: '17 10,12,14 * * *'
   workflow_dispatch:
 
 concurrency:
@@ -20,13 +24,15 @@ permissions:
 jobs:
   resolve:
     if: >-
-      ${{ github.event_name == 'workflow_dispatch' ||
+      ${{ github.event_name != 'workflow_run' ||
       github.event.workflow_run.conclusion == 'success' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     outputs:
       source_sha: ${{ steps.metadata.outputs.source_sha }}
       build_date: ${{ steps.metadata.outputs.build_date }}
+      daily_tag: ${{ steps.completion.outputs.daily_tag }}
+      should_build: ${{ steps.completion.outputs.should_build }}
 
     steps:
       - name: Check out the latest main branch
@@ -59,14 +65,27 @@ jobs:
           echo "Source commit: $source_sha"
           echo "Build date: $build_date UTC+8"
 
+      - name: Check today's rolling wheel completion
+        id: completion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_DATE: ${{ steps.metadata.outputs.build_date }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          BASE_RELEASE_REPOSITORY: 1CatAI/1Cat-vLLM
+          ROLLING_TIME_ZONE: Asia/Shanghai
+        shell: bash
+        run: node .github/workflows/scripts/check-daily-wheel-release.mjs
+
   build_native:
     name: Build full native wheel
     needs: resolve
+    if: needs.resolve.outputs.should_build == 'true'
     uses: ./.github/workflows/full-native-wheel-build.yml
     with:
       # Keep daily builds independent of the self-hosted runner's health.
       use_self_hosted: false
       source_sha: ${{ needs.resolve.outputs.source_sha }}
       build_date: ${{ needs.resolve.outputs.build_date }}
+      daily_tag: ${{ needs.resolve.outputs.daily_tag }}
       publish_inline: true
     secrets: inherit
