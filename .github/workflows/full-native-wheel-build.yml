@@ -108,6 +108,7 @@ jobs:
 
           history_helper="$RUNNER_TEMP/resolve_rolling_history.sh"
           cp .github/workflows/scripts/resolve_rolling_history.sh "$history_helper"
+          release_json="$(node .github/workflows/scripts/check-daily-wheel-release.mjs --base)"
           git fetch origin main --prune
           if [[ -n "$SOURCE_SHA_INPUT" ]]; then
             if ! git cat-file -e "${SOURCE_SHA_INPUT}^{commit}" 2>/dev/null; then
@@ -129,12 +130,11 @@ jobs:
           fi
 
           base_release_repo="1CatAI/1Cat-vLLM"
-          release_json="$(gh api \
-            "repos/${base_release_repo}/releases/latest")"
+          test -f setup.py && test -f requirements/build/cuda.txt || exit 1
 
           base_tag="$(jq -r '.tag_name' <<< "$release_json")"
           base_version="${base_tag#v}"
-          if [[ ! "$base_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+          if [[ ! "$base_tag" =~ ^v1\.6\.[0-9]+$ ]]; then
             echo "Latest release tag is not a stable semantic version: $base_tag" >&2
             exit 1
           fi

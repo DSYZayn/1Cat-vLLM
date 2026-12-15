@@ -11,6 +11,11 @@ on:
     # 22:17 Asia/Shanghai. The completion check below makes retries idempotent.
     - cron: '17 10,12,14 * * *'
   workflow_dispatch:
+    inputs:
+      force:
+        description: Build unchanged V1 inputs if today's wheel is absent
+        type: boolean
+        default: false
 
 concurrency:
   group: rolling-wheel-${{ github.repository }}
@@ -73,6 +78,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
           BASE_RELEASE_REPOSITORY: 1CatAI/1Cat-vLLM
           ROLLING_TIME_ZONE: Asia/Shanghai
+          FORCE_BUILD: ${{ inputs.force || false }}
         shell: bash
         run: node .github/workflows/scripts/check-daily-wheel-release.mjs
 

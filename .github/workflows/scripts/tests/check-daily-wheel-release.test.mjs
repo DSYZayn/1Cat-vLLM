@@ -26,9 +26,17 @@ function setup({ dailyRelease = null, releases = [], latestError = null } = {}) 
       api: async path => {
         calls.push(path);
         if (latestError) throw latestError;
-        if (path.endsWith('/releases/latest')) {
-          return { tag_name: 'v1.6.1', assets: releases };
+        if (path.startsWith('repos/1CatAI/')) {
+          return [
+            { tag_name: 'v2.3.0' },
+            { tag_name: 'v1.6.2', assets: [] },
+            { tag_name: 'v1.6.1', assets: [{
+              name: '1cat_vllm-1.6.1+cu128-cp312-cp312-linux_x86_64.whl',
+              state: 'uploaded', size: 123,
+            }] },
+          ];
         }
+        if (path.includes('releases?')) return releases;
         if (path.endsWith(`/releases/tags/${dailyTag}`)) return dailyRelease;
         throw new Error(`Unexpected API path: ${path}`);
       },
@@ -43,8 +51,9 @@ test('builds today when the completed daily wheel is absent', async () => {
   assert.equal(result.daily_tag, dailyTag);
   assert.equal(result.wheel_name, '');
   assert.deepEqual(calls, [
-    'repos/1CatAI/1Cat-vLLM/releases/latest',
+    'repos/1CatAI/1Cat-vLLM/releases?per_page=100&page=1',
     `repos/${releaseRepository}/releases/tags/${dailyTag}`,
+    `repos/${releaseRepository}/releases?per_page=100&page=1`,
   ]);
 });
 
@@ -87,12 +96,27 @@ test('fails when today\'s matching asset exists but is incomplete', async () => 
 test('fails closed on an invalid base release tag', async () => {
   const { options } = setup();
   options.api = async path => {
-    if (path.endsWith('/releases/latest')) return { tag_name: 'latest' };
+    if (path.includes('/releases?')) return [{ tag_name: 'latest' }];
     throw new Error('Daily release lookup must not run');
   };
   await assert.rejects(
     checkDailyWheelRelease(options),
-    /not a stable semantic version/);
+    /No stable v1.6.x/);
+});
+
+test('skips unchanged inputs across days but retries changed, forced or missing builds', async () => {
+  const previous = {
+    tag_name: 'v1.6.1-native-rolling-20261211',
+    target_commitish: 'a'.repeat(40),
+    assets: [{ name: wheelName.replace(buildDate, '20261211'), state: 'uploaded', size: 10 }],
+  };
+  const { options } = setup({ releases: [previous] });
+  options.inputs = () => 'same contents';
+  assert.equal((await checkDailyWheelRelease(options)).should_build, 'false');
+  assert.equal((await checkDailyWheelRelease({ ...options, force: true })).should_build, 'true');
+  assert.equal((await checkDailyWheelRelease({ ...options, inputs: ref => ref })).should_build, 'true');
+  previous.assets = [];
+  assert.equal((await checkDailyWheelRelease(options)).should_build, 'true');
 });
 
 test('fails closed when the base release API fails', async () => {
