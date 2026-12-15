@@ -30,6 +30,7 @@ cmake --build /build/cpp --target 1cat_sm70 test_abi_layout -j 3
 ctest --test-dir /build/cpp -R '^test_abi_layout$' --no-tests=error --output-on-failure
 bash tools/v2/check_v2_hygiene.sh --check-elf /build/cpp
 cargo build --manifest-path crates/Cargo.toml --release --locked -j 3
+cargo test --manifest-path crates/Cargo.toml --release --locked -p onecat-sys abi_layout
 bash tools/v2/check_v2_hygiene.sh --check-elf /build/rust/release
 bin=/build/rust/release/onecat
 lib=/build/cpp/lib1cat_sm70.so

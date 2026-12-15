@@ -16,6 +16,8 @@ jobs:
   native:
     runs-on: ubuntu-24.04
     timeout-minutes: 150
+    env:
+      BUILDER: nvidia/cuda:12.8.0-devel-ubuntu22.04
     outputs:
       tag: ${{ steps.plan.outputs.tag }}
       source: ${{ steps.plan.outputs.source }}
@@ -46,7 +48,8 @@ jobs:
           archive="onecat-v2-${version}-linux-x86_64-sm70-thin.tar.gz"
           key=$({
             git -C upstream ls-tree HEAD -- crates csrc/sm70 tools/v2 rust-toolchain.toml LICENSE NOTICE
-            git ls-tree HEAD -- .github/workflows/scripts/build-onecat-v2.sh .github/workflows/onecat-v2.yml
+            git ls-tree HEAD -- .github/workflows/scripts/build-onecat-v2.sh
+            echo "$BUILDER"
           } | sha256sum | cut -c1-20)
           tag="onecat-v${version}-${key}"
           build=true
@@ -72,7 +75,7 @@ jobs:
           mkdir dist
           docker run --rm -v "$PWD/upstream:/src" -w /src -v "$PWD/dist:/out" \
             -v "$PWD/.github/workflows/scripts/build-onecat-v2.sh:/builder.sh:ro" \
-            nvidia/cuda:12.8.0-devel-ubuntu22.04 bash /builder.sh
+            "$BUILDER" bash /builder.sh
           test -s "dist/$ARCHIVE"
           test -s "dist/$ARCHIVE.sha256"
       - uses: actions/upload-artifact@v4
@@ -89,6 +92,7 @@ jobs:
     needs: native
     if: needs.native.outputs.build == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
+    environment: actions
     timeout-minutes: 15
     permissions:
       contents: write
