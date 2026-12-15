@@ -1,0 +1,135 @@
+name: OneCat V2 SM70 archive
+
+on:
+  schedule:
+    - cron: '31 */2 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: onecat-v2
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    outputs:
+      tag: ${{ steps.plan.outputs.tag }}
+      source: ${{ steps.plan.outputs.source }}
+      archive: ${{ steps.plan.outputs.archive }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/scripts
+      - uses: actions/checkout@v4
+        with:
+          repository: 1CatAI/1Cat-vLLM
+          ref: main
+          path: upstream
+          persist-credentials: false
+      - name: Compare upstream build inputs with published V2 assets
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source_sha=$(git -C upstream rev-parse HEAD)
+          version=$(awk -F'"' '/^version *=/ {print $2; exit}' upstream/crates/Cargo.toml)
+          [[ "$version" =~ ^2\.[0-9]+\.[0-9]+$ ]]
+          test -f upstream/crates/Cargo.lock
+          test -f upstream/csrc/sm70/CMakeLists.txt
+          archive="onecat-v2-${version}-linux-x86_64-sm70-thin.tar.gz"
+          key=$({
+            git -C upstream ls-tree HEAD -- crates csrc/sm70 tools/v2 rust-toolchain.toml LICENSE NOTICE
+            git ls-tree HEAD -- .github/workflows/scripts/build-onecat-v2.sh .github/workflows/onecat-v2.yml
+          } | sha256sum | cut -c1-20)
+          tag="onecat-v${version}-${key}"
+          build=true
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > release.json 2>api.err; then
+            if jq -e --arg name "$archive" '
+              .prerelease and (.draft | not) and
+              ([.assets[] | select(.state == "uploaded" and .size > 0) | .name]
+              | contains([$name, ($name + ".sha256")]))' release.json >/dev/null; then
+              build=false
+            fi
+          elif ! grep -q 'HTTP 404' api.err; then
+            cat api.err >&2
+            exit 1
+          fi
+          printf 'source=%s\ntag=%s\narchive=%s\nbuild=%s\n' \
+            "$source_sha" "$tag" "$archive" "$build" | tee -a "$GITHUB_OUTPUT"
+      - name: Build thin Linux archive and verify SM70 ABI and PTX
+        if: steps.plan.outputs.build == 'true'
+        env:
+          ARCHIVE: ${{ steps.plan.outputs.archive }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          docker run --rm -v "$PWD/upstream:/src" -w /src -v "$PWD/dist:/out" \
+            -v "$PWD/.github/workflows/scripts/build-onecat-v2.sh:/builder.sh:ro" \
+            nvidia/cuda:12.8.0-devel-ubuntu22.04 bash /builder.sh
+          test -s "dist/$ARCHIVE"
+          test -s "dist/$ARCHIVE.sha256"
+      - uses: actions/upload-artifact@v4
+        if: steps.plan.outputs.build == 'true'
+        with:
+          name: onecat-sm70
+          path: |
+            dist/${{ steps.plan.outputs.archive }}
+            dist/${{ steps.plan.outputs.archive }}.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: native
+    if: needs.native.outputs.build == 'true' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.native.outputs.tag }}
+      ARCHIVE: ${{ needs.native.outputs.archive }}
+      SOURCE_SHA: ${{ needs.native.outputs.source }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: onecat-sm70
+      - name: Publish V2 prerelease with pinned upstream revision
+        run: |
+          set -euo pipefail
+          [[ "$TAG" =~ ^onecat-v2\.[0-9]+\.[0-9]+-[a-f0-9]{20}$ ]]
+          [[ "$ARCHIVE" =~ ^onecat-v2-2\.[0-9]+\.[0-9]+-linux-x86_64-sm70-thin.tar.gz$ ]]
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          sha256sum "$ARCHIVE" | cmp - "$ARCHIVE.sha256"
+          cat > notes.md <<EOF
+          Unofficial Linux x86_64 SM70 build. Requires CUDA 12 runtime libraries.
+          ABI and PTX checks passed. No hardware inference qualification.
+
+          Engine source https://github.com/1CatAI/1Cat-vLLM/tree/$SOURCE_SHA
+
+          The GitHub source archives refer to packaging commit $GITHUB_SHA.
+          Download $ARCHIVE and verify its SHA-256 before installing.
+          EOF
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" --clobber
+            gh release edit "$TAG" --notes-file notes.md --prerelease --draft=false
+          else
+            gh release create "$TAG" "$ARCHIVE" "$ARCHIVE.sha256" \
+              --target "$GITHUB_SHA" --title "$TAG" --prerelease --notes-file notes.md
+          fi
+      - name: Notify V2 image builder
+        env:
+          GH_TOKEN: ${{ secrets.DOCKER_REPOSITORY_DISPATCH_TOKEN }}
+        run: |
+          if ! gh api repos/DSYZayn/1cat-vllm-v100-docker/dispatches \
+            -f event_type=onecat-v2-published; then
+            echo "::warning::Docker notification failed. Scheduled discovery will retry."
+          fi
